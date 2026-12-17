@@ -35,6 +35,7 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
   private InlineSuggestionsAction mInlineSuggestionAction =
       new InlineSuggestionsAction(NOOP_SHOW_SUGGESTIONS, NOOP_ACTION);
   @Nullable private AutofillStripAction mAutofillStripAction;
+  @Nullable private List<InlineSuggestion> mPendingInlineSuggestions;
   private boolean mAutofillRequestIssuedForCurrentEditor;
 
   @Override
@@ -62,6 +63,7 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
   @Override
   public void onFinishInputView(boolean finishingInput) {
     super.onFinishInputView(finishingInput);
+    mPendingInlineSuggestions = null;
     cleanUpInlineLayouts(true);
     removeActionStrip();
     removeAutofillStripAction();
@@ -70,6 +72,7 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
   @Override
   public void onFinishInput() {
     super.onFinishInput();
+    mPendingInlineSuggestions = null;
     mAutofillRequestIssuedForCurrentEditor = false;
   }
 
@@ -87,6 +90,14 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       maybeAttachAutofillStripAction(attribute, restarting);
     }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mPendingInlineSuggestions != null) {
+      final var inputViewContainer = getInputViewContainer();
+      if (inputViewContainer != null) {
+        final var pending = mPendingInlineSuggestions;
+        mPendingInlineSuggestions = null;
+        attachInlineSuggestionsStripAction(inputViewContainer, pending);
+      }
+    }
   }
 
   @Override
@@ -99,17 +110,22 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
   @Override
   public InlineSuggestionsRequest onCreateInlineSuggestionsRequest(@NonNull Bundle uiExtras) {
     final var inputViewContainer = getInputViewContainer();
-    if (inputViewContainer == null) return null;
     // min size is a thumb
     final Size smallestSize =
         new Size(
             getResources().getDimensionPixelOffset(R.dimen.inline_suggestion_min_width),
             getResources().getDimensionPixelOffset(R.dimen.inline_suggestion_min_height));
-    // max size is the keyboard
-    final Size biggestSize =
-        new Size(
-            inputViewContainer.getWidth(),
+    // max size is the keyboard; fall back to display width on cold start before the input view
+    // container is created or laid out so Android does not mark inline suggestions unsupported.
+    final int containerWidth = inputViewContainer != null ? inputViewContainer.getWidth() : 0;
+    final int fallbackWidth = getResources().getDisplayMetrics().widthPixels;
+    final int maxWidth =
+        Math.max(smallestSize.getWidth(), containerWidth > 0 ? containerWidth : fallbackWidth);
+    final int maxHeight =
+        Math.max(
+            smallestSize.getHeight(),
             getResources().getDimensionPixelOffset(R.dimen.inline_suggestion_max_height));
+    final Size biggestSize = new Size(maxWidth, maxHeight);
 
     UiVersions.StylesBuilder stylesBuilder = UiVersions.newStylesBuilder();
 
@@ -138,17 +154,37 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
   public boolean onInlineSuggestionsResponse(@NonNull InlineSuggestionsResponse response) {
     final List<InlineSuggestion> inlineSuggestions = response.getInlineSuggestions();
 
-    if (inlineSuggestions.size() > 0) {
-      mInlineSuggestionAction.onNewSuggestions(inlineSuggestions);
-      getInputViewContainer().addStripAction(mInlineSuggestionAction, true);
-      getInputViewContainer().setActionsStripVisibility(true);
+    if (inlineSuggestions.isEmpty()) {
+      mPendingInlineSuggestions = null;
+      cleanUpInlineLayouts(true);
+      removeActionStrip();
+      return false;
     }
 
-    return !inlineSuggestions.isEmpty();
+    final var inputViewContainer = getInputViewContainer();
+    if (inputViewContainer == null) {
+      mPendingInlineSuggestions = new ArrayList<>(inlineSuggestions);
+      return true;
+    }
+    mPendingInlineSuggestions = null;
+    attachInlineSuggestionsStripAction(inputViewContainer, inlineSuggestions);
+    return true;
+  }
+
+  @RequiresApi(Build.VERSION_CODES.R)
+  private void attachInlineSuggestionsStripAction(
+      @NonNull wtf.uhoh.newsoftkeyboard.app.keyboards.views.KeyboardViewContainerView container,
+      @NonNull List<InlineSuggestion> inlineSuggestions) {
+    mInlineSuggestionAction.onNewSuggestions(inlineSuggestions);
+    container.addStripAction(mInlineSuggestionAction, true);
+    container.setActionsStripVisibility(true);
   }
 
   private void removeActionStrip() {
-    getInputViewContainer().removeStripAction(mInlineSuggestionAction);
+    final var inputViewContainer = getInputViewContainer();
+    if (inputViewContainer != null) {
+      inputViewContainer.removeStripAction(mInlineSuggestionAction);
+    }
   }
 
   private boolean cleanUpInlineLayouts(boolean reshowStandardKeyboard) {
@@ -196,18 +232,18 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
             actualInputView.getWidth(),
             getResources().getDimensionPixelOffset(R.dimen.inline_suggestion_min_height));
 
-    // breaking suggestions to priority
-    var pinned = new ArrayList<InlineSuggestion>();
-    var notPinned = new ArrayList<InlineSuggestion>();
+    // breaking suggestions to priority while keeping deterministic slot positions across async IPC
+    var ordered = new ArrayList<InlineSuggestion>(inlineSuggestions.size());
     for (InlineSuggestion inlineSuggestion : inlineSuggestions) {
-      if (inlineSuggestion.getInfo().isPinned()) pinned.add(inlineSuggestion);
-      else notPinned.add(inlineSuggestion);
+      if (inlineSuggestion.getInfo().isPinned()) ordered.add(inlineSuggestion);
     }
-    for (InlineSuggestion inlineSuggestion : pinned) {
-      addInlineSuggestionToList(viewContext, lister, size, inlineSuggestion);
+    for (InlineSuggestion inlineSuggestion : inlineSuggestions) {
+      if (!inlineSuggestion.getInfo().isPinned()) ordered.add(inlineSuggestion);
     }
-    for (InlineSuggestion inlineSuggestion : notPinned) {
-      addInlineSuggestionToList(viewContext, lister, size, inlineSuggestion);
+    final View[] inflatedBySlot = new View[ordered.size()];
+    for (int slot = 0; slot < ordered.size(); slot++) {
+      addInlineSuggestionToList(
+          viewContext, lister, size, ordered.get(slot), slot, inflatedBySlot);
     }
 
     actualInputView.setVisibility(View.GONE);
@@ -290,7 +326,9 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
       @NonNull Context viewContext,
       @NonNull ScrollViewAsMainChild lister,
       @NonNull Size size,
-      @NonNull InlineSuggestion inlineSuggestion) {
+      @NonNull InlineSuggestion inlineSuggestion,
+      int slotIndex,
+      @NonNull View[] inflatedBySlot) {
     var info = inlineSuggestion.getInfo();
     Logger.i(
         "NSK_Suggestion",
@@ -304,8 +342,14 @@ public abstract class ImeInlineSuggestions extends ImeSuggestionsController {
         size,
         getMainExecutor(),
         v -> {
+          if (v == null || lister.getParent() == null) return;
           v.setOnClickListener(v1 -> cleanUpInlineLayouts(true));
-          lister.addListItem(v);
+          inflatedBySlot[slotIndex] = v;
+          int insertAt = 0;
+          for (int i = 0; i < slotIndex; i++) {
+            if (inflatedBySlot[i] != null) insertAt++;
+          }
+          lister.addListItemAt(v, insertAt);
         });
   }
 

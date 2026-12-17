@@ -268,17 +268,107 @@ public class ImeServiceInlineSuggestionsTest extends ImeServiceBaseTest {
 
     Mockito.verify(inlineView1).setOnClickListener(Mockito.notNull());
     Mockito.verify(inlineView2).setOnClickListener(Mockito.notNull());
+  }
 
-    /*due to inability to test InlineContentView, I have to remove the following checks*/
-    //        clickCaptor.getValue().onClick(inlineView1);
-    //
-    //        Assert.assertEquals(0, lister.getChildCount());
-    //        Assert.assertEquals(
-    //                View.VISIBLE, ((View)
-    // mImeServiceUnderTest.getInputView()).getVisibility());
-    //        Assert.assertNull(
-    //                mImeServiceUnderTest
-    //                        .getInputViewContainer()
-    //                        .findViewById(R.id.inline_suggestions_scroller));
+  @Test
+  public void testCreatesRequestAndQueuesSuggestionsBeforeInputViewCreated() {
+    var coldController = org.robolectric.Robolectric.buildService(getServiceClass());
+    var coldService = coldController.create().get();
+    try {
+      Assert.assertNull(coldService.getInputViewContainer());
+      var request = coldService.onCreateInlineSuggestionsRequest(new Bundle());
+      Assert.assertNotNull(request);
+      var specs = request.getInlinePresentationSpecs();
+      Assert.assertEquals(1, specs.size());
+      Assert.assertTrue(
+          specs.get(0).getMaxSize().getWidth() >= specs.get(0).getMinSize().getWidth());
+
+      Assert.assertTrue(
+          coldService.onInlineSuggestionsResponse(
+              mockResponse(
+                  Mockito.mock(InlineContentView.class), Mockito.mock(InlineContentView.class))));
+      coldService.onCreateInputView();
+      coldService.onStartInputView(createEditorInfoTextWithSuggestionsForSetUp(), false);
+      Assert.assertNotNull(coldService.getInputViewContainer());
+      TextView countText =
+          coldService.getInputViewContainer().findViewById(R.id.inline_suggestions_strip_text);
+      Assert.assertNotNull(countText);
+      Assert.assertEquals("2", countText.getText().toString());
+    } finally {
+      coldController.destroy();
+    }
+  }
+
+  @Test
+  public void testEmptySuggestionsResponseClearsExistingStripAction() {
+    simulateOnStartInputFlow();
+    mImeServiceUnderTest.onInlineSuggestionsResponse(
+        mockResponse(Mockito.mock(InlineContentView.class)));
+    Assert.assertNotNull(
+        mImeServiceUnderTest
+            .getInputViewContainer()
+            .findViewById(R.id.inline_suggestions_strip_root));
+
+    Assert.assertFalse(mImeServiceUnderTest.onInlineSuggestionsResponse(mockResponse()));
+    Assert.assertNull(
+        mImeServiceUnderTest
+            .getInputViewContainer()
+            .findViewById(R.id.inline_suggestions_strip_root));
+  }
+
+  @Test
+  public void testPreservesDatasetOrderWhenAsyncInflationCompletesOutOfOrder() {
+    simulateOnStartInputFlow();
+    var viewLogin = Mockito.mock(InlineContentView.class);
+    var viewSecondLogin = Mockito.mock(InlineContentView.class);
+    var viewPick = Mockito.mock(InlineContentView.class);
+
+    @SuppressWarnings("unchecked")
+    Consumer<InlineContentView>[] callbacks = new Consumer[3];
+    var s0 = Mockito.mock(InlineSuggestion.class);
+    var s1 = Mockito.mock(InlineSuggestion.class);
+    var s2 = Mockito.mock(InlineSuggestion.class);
+    InlineSuggestion[] suggestions = new InlineSuggestion[] {s0, s1, s2};
+    for (int idx = 0; idx < suggestions.length; idx++) {
+      final int slot = idx;
+      var info = Mockito.mock(InlineSuggestionInfo.class);
+      Mockito.doReturn("android:autofill:suggestion").when(info).getType();
+      Mockito.doReturn("android:autofill").when(info).getSource();
+      Mockito.doReturn(false).when(info).isPinned();
+      Mockito.doReturn(new String[0]).when(info).getAutofillHints();
+      Mockito.doReturn(info).when(suggestions[slot]).getInfo();
+      Mockito.doAnswer(
+              invocation -> {
+                callbacks[slot] = invocation.getArgument(3);
+                return null;
+              })
+          .when(suggestions[slot])
+          .inflate(any(), any(), any(), any());
+    }
+    var response = Mockito.mock(InlineSuggestionsResponse.class);
+    Mockito.doReturn(Arrays.asList(suggestions)).when(response).getInlineSuggestions();
+
+    mImeServiceUnderTest.onInlineSuggestionsResponse(response);
+    var rootView =
+        mImeServiceUnderTest
+            .getInputViewContainer()
+            .findViewById(R.id.inline_suggestions_strip_root);
+    Shadows.shadowOf(rootView).getOnClickListener().onClick(rootView);
+
+    // Deliver inflation callbacks out-of-order: last ("Pick a login…") first, then first, then
+    // middle.
+    callbacks[2].accept(viewPick);
+    callbacks[0].accept(viewLogin);
+    callbacks[1].accept(viewSecondLogin);
+
+    var scroller =
+        (ScrollViewAsMainChild)
+            mImeServiceUnderTest.getInputViewContainer().findViewById(R.id.inline_suggestions_list);
+    Assert.assertNotNull(scroller);
+    Assert.assertEquals(3, scroller.getItemsCount());
+    var itemsHolder = (ViewGroup) scroller.getChildAt(0);
+    Assert.assertSame(viewLogin, itemsHolder.getChildAt(0));
+    Assert.assertSame(viewSecondLogin, itemsHolder.getChildAt(1));
+    Assert.assertSame(viewPick, itemsHolder.getChildAt(2));
   }
 }

@@ -87,8 +87,13 @@ public class ScrollViewAsMainChild extends ScrollView implements MainChild {
   }
 
   public void addListItem(@NonNull View view) {
-    // this will insert the new view above the bottom gap view
-    mItemsHolder.addView(view, mItemsHolder.getChildCount() - 1);
+    addListItemAt(view, getItemsCount());
+  }
+
+  public void addListItemAt(@NonNull View view, int index) {
+    final int clampedIndex = Math.max(0, Math.min(index, getItemsCount()));
+    // this will insert the new view at clampedIndex, always above the bottom gap view
+    mItemsHolder.addView(view, clampedIndex);
 
     requestLayout();
   }

@@ -106,7 +106,9 @@ public class KeyboardViewContainerView extends ViewGroup implements ThemeableChi
     if (SHOW_CLICKS) {
       mClicksDrawer.addClick(ev);
     }
-    if (mExtraPaddingToMainKeyboard.contains((int) ev.getX(), (int) ev.getY())) {
+    if (mStandardKeyboardView instanceof View mainKeyboardView
+        && mainKeyboardView.getVisibility() == View.VISIBLE
+        && mExtraPaddingToMainKeyboard.contains((int) ev.getX(), (int) ev.getY())) {
       // offsetting
       ev.setLocation(ev.getX(), mExtraPaddingToMainKeyboard.bottom + 1f);
     }
